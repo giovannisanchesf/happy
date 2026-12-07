@@ -175,21 +175,15 @@ enum CloudScreens {
         // A list that can't be read now is the servers' to say so, with Try Again.
         let listed = try? await account.servers()
         Analytics.shared.cloudSignedIn(listed: listed?.count)
-        // Its one server on Happy Cloud's waitlist: the waitlist, joined,
-        // in the servers' place, until the server lets it in.
-        var waiting: CloudServer?
-        if let listed, listed.count == 1, let only = listed.first, only.origin != nil,
-           (try? await account.admission(to: only).access) == .waitlisted {
-            waiting = only
-        }
         // Left meanwhile (Close, a link's flow), or signed out: nothing moves.
         guard isShown(controller), self.account === account else { return }
-        if let waiting {
-            // Signed in to and kept, waitlisted, as reserving it here would.
-            Task { await keepWaitlisted(waiting, account: account, context: context) }
-            let waitlist = CloudWaitlistViewController(context: context, account: account, email: me?.email, reserved: waiting)
-            waitlist.signsOutOnBack = true
-            return replace(from: controller, with: waitlist)
+        // Your servers even when the account's one server is on Happy Cloud's
+        // waitlist: never the waitlist in their place, so the person can still
+        // join a server they were let in to (an invite, a scanned code). The
+        // waitlisted one says so when its row is tapped; it is kept here,
+        // waitlisted, as reserving it would, for the switcher's Waitlist row.
+        if let listed, listed.count == 1, let only = listed.first, only.origin != nil {
+            Task { await keepWaitlisted(only, account: account, context: context) }
         }
         replace(from: controller, with: servers(context: context, account: account, listed: listed, email: me?.email))
     }
@@ -237,7 +231,7 @@ enum CloudScreens {
             var stack: [UIViewController]
             if let kept, let index = old.firstIndex(where: { $0 === kept }) { stack = Array(old[...index]) }
             else { stack = Array(old.prefix { !isStep($0) }) }
-            if stack.isEmpty, let close = old.first?.navigationItem.leftBarButtonItem { screen.navigationItem.leftBarButtonItem = close }
+            if stack.isEmpty, let close = (old.first as? CloudWaitlistViewController)?.close ?? old.first?.navigationItem.leftBarButtonItem { screen.navigationItem.leftBarButtonItem = close }
             stack.append(screen)
             navigation.setViewControllers(stack, animated: true)
         }
@@ -1014,11 +1008,6 @@ class CloudStageViewController: CloudFullscreenViewController, CloudFlowScreen, 
     /// A letter's art and title top, where the screen before had its own
     /// (`CloudStageLayout`'s `letter`); nil: under the bar.
     var letterAnchors: (art: CGRect, title: CGFloat)? { nil }
-    /// A centred line right over the primary (the waitlist's over Pair my
-    /// computer), outside the actions' stack so it moves nothing
-    /// (`CloudStageLayout.headnote`): the step's content keeps room for it.
-    /// Set before the view loads.
-    var headnote: StyledLabel?
 
     init(context: AppContext, scene: StateScene?, title: String, body: String, primary: String, secondary: String? = nil, secondaryDisplay: RoundButtonDisplay = .inverted,
          tertiary: String? = nil) {
@@ -1076,7 +1065,7 @@ class CloudStageViewController: CloudFullscreenViewController, CloudFlowScreen, 
         // A list scrolls alone, under its art, title and line (`pinsActions`).
         for subview in [art, titleLabel, bodyLabel].compactMap({ $0 }) { (pinsActions ? view : scroll).addSubview(subview) }
         scroll.addSubview(content)
-        for subview in [headnote, primary, secondary, tertiary, footnote].compactMap({ $0 }) { (pinsActions ? view : scroll).addSubview(subview) }
+        for subview in [primary, secondary, tertiary, footnote].compactMap({ $0 }) { (pinsActions ? view : scroll).addSubview(subview) }
         // A drag begun on a row's button scrolls the list, as a table's does.
         (scroll as? CloudStageScroll)?.scrollsFromControls = pinsActions
         // The guide, read only while a finger drags the keyboard; a
@@ -1342,9 +1331,6 @@ class CloudStageViewController: CloudFullscreenViewController, CloudFlowScreen, 
         if primaryPlaced, let frame = frames.popFirst() {
             primary.setLayoutFrame(Self.pill(frame, primary))
             primaryReplacement?.setLayoutFrame(frame)
-            if let headnote, !headnote.isHidden {
-                headnote.setLayoutFrame(CloudStageLayout.headnote(over: frame, height: headnote.measurable.height(fitting: frame.width)))
-            }
         }
         if let secondary, !secondary.isHidden || keepsActionRoom, let frame = frames.popFirst() { secondary.setLayoutFrame(Self.pill(frame, secondary)) }
         if let tertiary, !tertiary.isHidden || keepsActionRoom, let frame = frames.popFirst() { tertiary.setLayoutFrame(frame) }
@@ -1825,8 +1811,9 @@ final class CloudProviderMarkView: UIView {
 /// already in this app first, each row with a chevron. One tap on a row does it all: it signs in to the server as
 /// this account (never with a sign-in kept from before), asks it whether
 /// the account may use it, and opens it, asking a profile first if the
-/// server wants one; a waitlisted or banned server shows its screen
-/// instead (`CloudServerAccessViewController`). One joined here opens the
+/// server wants one; a waitlisted server opens its reservation, joined
+/// (`CloudWaitlistViewController`), over the list, and a banned one its
+/// screen (`CloudServerAccessViewController`). One joined here opens the
 /// connection it was given. While it runs the row spins in its chevron's
 /// place, the other rows are off and Back is held.
 ///
@@ -2079,12 +2066,26 @@ final class CloudServersViewController: CloudStageViewController {
                 if added { Analytics.shared.cloudServerJoined(connection: id, invite: false) } else { switched() }
             } catch CloudAccountError.signInRequired {
                 CloudScreens.signedOut(context: context, from: self)
+            } catch let unavailable as CloudScreens.Unavailable where unavailable.access == .waitlisted {
+                showReservation(unavailable.server)
             } catch let unavailable as CloudScreens.Unavailable {
                 CloudServerAccessViewController.replace(self, context: context, account: account, unavailable: unavailable)
             } catch {
                 warn(CloudScreens.problem(error))
             }
         }
+    }
+
+    /// A waitlisted server's row: its reservation, joined (the ticket,
+    /// "Secured" in its field, Set up Happy), pushed over the list so Back
+    /// comes back to it. The server is kept on the phone, waitlisted, as
+    /// reserving it does; let in, Connecting takes the page's place.
+    private func showReservation(_ server: CloudServer) {
+        guard CloudScreens.isCurrent(self) else { return }
+        Task { [account, context, makeFlow] in await CloudScreens.keepWaitlisted(server, account: account, context: context, makeFlow: makeFlow) }
+        let reservation = CloudWaitlistViewController(context: context, account: account, email: CloudLastSignIn.load()?.email, reserved: server)
+        reservation.makeFlow = makeFlow
+        navigationController?.pushViewController(reservation, animated: true)
     }
 
     /// The bar's +: the account's first server says so.
@@ -2642,6 +2643,18 @@ final class CloudField: UIView {
     private let glass = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
     private let prefix = UILabel()
     let text = UITextField()
+    /// How much of its ink a locked field's prefix and words keep.
+    static let lockedAlpha: CGFloat = 0.55
+    /// Read-only, a value already held (the waitlist's handle once
+    /// reserved): the prefix fades with the words.
+    var locked = false {
+        didSet {
+            guard locked != oldValue else { return }
+            let alpha = locked ? Self.lockedAlpha : 1
+            prefix.textColor = UIColor(Palette.startTextSecondary).withAlphaComponent(alpha)
+            text.textColor = UIColor(Palette.startText).withAlphaComponent(alpha)
+        }
+    }
     init(prefix: String?, placeholder: String) {
         super.init(frame: .zero)
         glass.clipsToBounds = true

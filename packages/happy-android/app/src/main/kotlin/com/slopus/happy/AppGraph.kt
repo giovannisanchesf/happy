@@ -194,6 +194,8 @@ class AppGraph(
     val toolCallsGrouped = com.slopus.happy.config.ToolCallsGroupedSetting(context.getSharedPreferences(com.slopus.happy.config.ToolCallsGroupedSetting.PREFS_NAME, Context.MODE_PRIVATE))
 
     /** Show thinking in Happy Agent chats, kept on this phone for every connection (not cleared with local settings). */
+    val messageSound = com.slopus.happy.config.MessageSoundSetting(context.getSharedPreferences(com.slopus.happy.config.MessageSoundSetting.PREFS_NAME, Context.MODE_PRIVATE))
+    private val humanSound by lazy { com.slopus.happy.messaging.HumanSound(appContext) }
     val thinkingShown = com.slopus.happy.config.ThinkingShownSetting(context.getSharedPreferences(com.slopus.happy.config.ThinkingShownSetting.PREFS_NAME, Context.MODE_PRIVATE))
 
     /** Whether a subtask's row on home wears the unread dot, kept on this phone for every connection. */
@@ -829,10 +831,15 @@ class AppGraph(
         foreground = isForeground,
         network = appContext.defaultNetwork(),
         chime = CompletionChime(appContext)::play,
+        // In the background its notification is what is heard.
+        humanSound = { if (messageSound.enabled.value && isForeground.value) humanSound.play() },
         makeTransport = { startup?.take(it) ?: agentTransport(it.address, it.port, it.publicUrl, it.tailcatAvailable != false) },
         toolCallsGrouped = toolCallsGrouped.enabled,
         thinkingShown = thinkingShown.enabled,
         onboardingCache = cloudOnboardingMarks,
+        clearPushes = { connectionId, agentId, ids ->
+            agentConnections.accounts.value.firstOrNull { it.id == connectionId }?.let { com.slopus.happy.push.clearCloudPushes(appContext, it, agentId, ids) }
+        },
     ).also { startup?.follow(openAgentId, agentConnections.accounts) }
 
     /** This installation's id: the push relay's `deviceId`, and the device environment reports name. */

@@ -106,6 +106,8 @@ class AgentSession internal constructor(
     private val random: Random = Random.Default,
     /** Plays desktop's completion chime ([CompletionWatch] decides when). */
     private val chime: () -> Unit = {},
+    /** Plays the sound of a person's message in a channel or DM ([com.slopus.happy.messaging.HumanSoundWatch] decides when). */
+    private val humanSound: () -> Unit = {},
     private val openChat: () -> String? = { null },
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
     initiallyActive: Boolean = false,
@@ -115,6 +117,12 @@ class AgentSession internal constructor(
     val thinkingShown: StateFlow<Boolean> = MutableStateFlow(false),
     /** Each Happy Cloud server's last onboarding: [onboarding] starts from it, and keeps what it reads. */
     private val onboardingCache: com.slopus.happy.onboarding.CloudOnboardingMarks? = null,
+    /**
+     * Takes away the push alerts shown for a chat (the agent's id), and any
+     * named by their notification ids: the person wrote there, from this
+     * phone or another device (`push.notification.cleared`).
+     */
+    internal val clearPushes: (agentId: String, notificationIds: List<String>) -> Unit = { _, _ -> },
 ) {
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[Job]) + Dispatchers.IO)
     private val linkLock = Mutex()
@@ -511,6 +519,7 @@ class AgentSession internal constructor(
                 fileClient = client,
                 keptDrafts = { cachedResource(com.slopus.happy.messaging.MessagingTextDrafts.RESOURCE) },
                 keepDrafts = { keepResource(com.slopus.happy.messaging.MessagingTextDrafts.RESOURCE, it) },
+                humanSound = humanSound,
             )
         } else {
             null
@@ -1357,6 +1366,10 @@ class AgentSession internal constructor(
                             val from = event.data.string("daemonId")
                             if (from == null || helloDaemon == null || from == helloDaemon) drainingState.value = true
                         }
+                        if (event.type == PUSH_NOTIFICATION_CLEARED) event.data.string("agentId")?.let { agentId ->
+                            val ids = (event.data["notificationIds"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+                            clearPushes(agentId, ids)
+                        }
                         snapshot.await()
                         if (event.type == "config.updated") bootstrapConfig = null
                         if (client.cloud && event.type in TaskLineChanges.REREAD_BY) scope.launch { rereadTaskChanges() }
@@ -1665,6 +1678,8 @@ class AgentSession internal constructor(
         const val SYSTEM_MONITOR_AVAILABLE = "system-monitor-available"
         const val HOST_SYSTEM_MONITOR_AVAILABLE = "host-system-monitor-available"
         const val TASK_DRAFTS_AVAILABLE = "task-drafts-available"
+        /** The person wrote in a chat: its push alerts go (happy-cluster's private event). */
+        const val PUSH_NOTIFICATION_CLEARED = "push.notification.cleared"
 
         /** Surface events that come together read the snapshot once. */
         const val SNAPSHOT_COALESCE = 300L

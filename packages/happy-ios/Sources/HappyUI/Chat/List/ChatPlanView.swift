@@ -51,7 +51,7 @@ final class ChatPlanView: UIView {
         (media as [UIView] + pages as [UIView] + genUIs as [UIView]).filter { !$0.isHidden }
             + chunkViews.keys.sorted().flatMap { chunkViews[$0]?.mediaViews ?? [] }
     }
-    private var boxes: [UIView] = []
+    private var boxes: [ChatBoxView] = []
     private var texts: [ChatTextView] = []
     /// Text taller than `ChatTextTiling.threshold`, drawn a tile at a time.
     private var tiledTexts: [ChatTiledTextView] = []
@@ -73,6 +73,7 @@ final class ChatPlanView: UIView {
     private var genUIs: [GenUIBlockView] = []
     private var deliveries: [ChatDeliveryView] = []
     private var toolLines: [ChatToolLineView] = []
+    private var faces: [ChatFaceView] = []
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -178,12 +179,13 @@ final class ChatPlanView: UIView {
         var genUIIndex = 0
         var deliveryIndex = 0
         var toolLineIndex = 0
+        var faceIndex = 0
         var order: [UIView] = []
         for item in items {
             switch item {
             case .box(let box):
                 guard drawsStaticContent else { continue }
-                let view = take(&boxes, &boxIndex) { UIView() }
+                let view = take(&boxes, &boxIndex) { ChatBoxView() }
                 style(view, box)
                 order.append(view)
             case .text(let layout, let frame) where ChatTextTiling.tiles(height: frame.height):
@@ -330,6 +332,11 @@ final class ChatPlanView: UIView {
                 view.setLayoutFrame(frame)
                 view.apply(line)
                 order.append(view)
+            case .face(let face, let frame):
+                let view = take(&faces, &faceIndex) { ChatFaceView() }
+                view.setLayoutFrame(frame)
+                view.apply(face)
+                order.append(view)
             }
         }
         for view in boxes[boxIndex...] { view.isHidden = true }
@@ -398,21 +405,22 @@ final class ChatPlanView: UIView {
             view.apply(nil)
             view.isHidden = true
         }
+        for view in faces[faceIndex...] {
+            view.apply(nil)
+            view.isHidden = true
+        }
         for view in order {
             view.isHidden = false
             bringSubviewToFront(view)
         }
     }
 
-    private func style(_ view: UIView, _ box: ChatBox) {
+    private func style(_ view: ChatBoxView, _ box: ChatBox) {
         view.setLayoutFrame(box.frame)
-        view.backgroundColor = box.fill.map { UIColor($0) } ?? .clear
         view.alpha = box.alpha
-        view.layer.cornerRadius = box.radius
-        view.layer.maskedCorners = box.corners
-        view.layer.cornerCurve = .continuous
         view.layer.borderWidth = box.borderWidth
         view.layer.borderColor = box.border.map { UIColor($0).resolvedColor(with: traitCollection).cgColor }
+        view.shape(box, traits: traitCollection)
     }
 
     private func take<View: UIView>(_ pool: inout [View], _ index: inout Int, make: () -> View) -> View {
@@ -479,7 +487,8 @@ extension ChatDrawItem {
         case .box(let box), .pulse(let box): box.frame
         case .text(_, let frame), .icon(_, _, let frame, _), .spinner(let frame, _, _), .shimmer(_, let frame), .sheen(_, let frame, _), .elapsed(_, let frame, _),
              .diff(_, let frame, _, _, _, _), .diffHeader(_, _, let frame), .scroller(_, let frame, _, _), .attachment(_, let frame),
-             .webImage(_, let frame, _), .mermaid(_, let frame), .media(_, let frame), .fileStatus(_, let frame), .embed(_, let frame), .delivery(_, let frame), .toolLine(_, let frame): frame
+             .webImage(_, let frame, _), .mermaid(_, let frame), .media(_, let frame), .fileStatus(_, let frame), .embed(_, let frame), .delivery(_, let frame), .toolLine(_, let frame),
+             .face(_, let frame): frame
         }
     }
 }
@@ -607,7 +616,7 @@ final class ChatElapsedLabel: UILabel {
 
 /// PermissionFooter's loading ring: its opacity runs 0.18 → 0.52 → 0.18,
 /// 720 ms each way.
-final class ChatPulseView: UIView {
+final class ChatPulseView: ChatBoxView {
     private static let key = "pulse"
 
     override init(frame: CGRect) {
@@ -644,6 +653,49 @@ final class ChatPulseView: UIView {
             stopPulsing()
             startPulsing()
         }
+    }
+}
+/// A plan's box: a plain view with round corners, or, with each corner
+/// its own radius (`ChatBox.radii`), that shape filled, with its shadow.
+class ChatBoxView: UIView {
+    private var shapeLayer: CAShapeLayer?
+
+    func shape(_ box: ChatBox, traits: UITraitCollection) {
+        let bounds = CGRect(origin: .zero, size: box.frame.size)
+        if let radii = box.radii {
+            let path = radii.path(in: bounds)
+            let shape = shapeLayer ?? {
+                let made = CAShapeLayer()
+                layer.insertSublayer(made, at: 0)
+                shapeLayer = made
+                return made
+            }()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            shape.isHidden = false
+            shape.frame = bounds
+            shape.path = path
+            shape.fillColor = box.fill.map { UIColor($0).resolvedColor(with: traits).cgColor }
+            CATransaction.commit()
+            backgroundColor = .clear
+            layer.cornerRadius = 0
+            if let depth = box.depth {
+                layer.shadowPath = path
+                layer.shadowColor = UIColor(depth).resolvedColor(with: traits).cgColor
+                layer.shadowOpacity = 1
+                layer.shadowOffset = CGSize(width: 0, height: 1)
+                layer.shadowRadius = traits.userInterfaceStyle == .dark ? 0 : 0.5
+            } else {
+                layer.shadowOpacity = 0
+            }
+            return
+        }
+        shapeLayer?.isHidden = true
+        layer.shadowOpacity = 0
+        backgroundColor = box.fill.map { UIColor($0) } ?? .clear
+        layer.cornerRadius = box.radius
+        layer.maskedCorners = box.corners
+        layer.cornerCurve = .continuous
     }
 }
 #endif

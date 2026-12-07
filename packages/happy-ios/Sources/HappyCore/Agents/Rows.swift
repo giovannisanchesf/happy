@@ -157,6 +157,9 @@ public struct Row: Equatable, Sendable, Identifiable {
     /// A draft task, nobody else's to see until its first message: the row
     /// says "Draft" where a count would stand.
     public var isDraft = false
+    /// A channel's or DM's unread messages (`MessagingRules.badge`): a count
+    /// at the row's end, or a dot in its trailing square.
+    public var badge: MessagingRules.Badge = .none
 
     public init(id: String, nodeId: String, kind: Kind, depth: Int = 0, label: String, mark: Mark = .none, status: Status = .none, unread: Bool = false, collapsed: Bool? = nil, isHappy: Bool = false, agentId: String? = nil, workspaceId: String? = nil, spaceId: String? = nil, targetKind: String? = nil, isUntouchedSeedling: Bool = false) {
         self.id = id
@@ -180,7 +183,7 @@ public struct Row: Equatable, Sendable, Identifiable {
 
     /// Something stands in the trailing square: a question, a wait, or a new
     /// row's dot.
-    public var hasTrailingMark: Bool { status != .working && (status == .waiting || status == .awaitingInput || isNew) }
+    public var hasTrailingMark: Bool { status != .working && (status == .waiting || status == .awaitingInput || isNew || badge == .dot) }
 }
 
 /// The document as the rows the sidebar draws.
@@ -306,7 +309,7 @@ public enum Rows {
     static func minute(_ ms: Double) -> Double { (ms / 60_000).rounded(.down) * 60_000 }
 
     static func sessionTree(_ agents: [AgentWire.Agent]) -> [SidebarDocumentEdits.SessionTree] {
-        agents.filter { $0.archivedAt == nil }.map { SidebarDocumentEdits.SessionTree(id: $0.id, children: sessionTree($0.subtasks ?? [])) }
+        agents.filter { !$0.isArchived }.map { SidebarDocumentEdits.SessionTree(id: $0.id, children: sessionTree($0.subtasks ?? [])) }
     }
 
     /// Whether showing `node`'s sessions would bring any, as
@@ -416,7 +419,7 @@ public enum Rows {
     /// scheduled wait is the low modifier, so a session waiting while its
     /// subtasks work is working.
     static func activity(_ agent: AgentWire.Agent) -> Row.Status {
-        let children = (agent.subtasks ?? []).filter { $0.archivedAt == nil }
+        let children = (agent.subtasks ?? []).filter { !$0.isArchived }
         let below = children.map(activity)
         if agent.pendingQuestionId != nil || below.contains(.awaitingInput) { return .awaitingInput }
         // The host's count takes in the subtasks; only hidden children need it.

@@ -48,6 +48,8 @@ public final class AppCoordinator {
     private var notificationSessionID: String?
     /// A tapped Happy Cloud push, waiting for the stored connections.
     private var notificationPush: CloudPushNotification?
+    private var notificationChannel: NotificationRouting.MessagingTarget?
+    private var switchingForChannel = false
     private var accountRestored = false
     private var backgrounded = false
     private var switchingForNotification = false
@@ -107,6 +109,7 @@ public final class AppCoordinator {
             self?.openPendingCloudLink()
             self?.openNotificationSession()
             self?.openNotificationAgent()
+            self?.openNotificationChannel()
         }
     }
 
@@ -120,12 +123,51 @@ public final class AppCoordinator {
         openNotificationSession()
     }
 
+    public func openChannel(fromNotification target: NotificationRouting.MessagingTarget) {
+        notificationChannel = target
+        openNotificationChannel()
+    }
+
+    private func openNotificationChannel() {
+        guard accountRestored, !language.isDeciding, let target = notificationChannel else { return }
+        let account = context.account
+        let connections = account.agentConnections
+        guard let destination = connections.accounts.first(where: {
+            $0.instanceId == target.instanceId && !$0.revoked && connections.userId(for: $0.id) == target.userId
+        }) else {
+            notificationChannel = nil
+            return
+        }
+        if case .agentConnection(let active) = account.state, active.id == destination.id {
+            guard let home = shell.agentHome, home.connectionID == active.id,
+                  let session = Session.session(for: active.id, context: context) else { return }
+            notificationChannel = nil
+            if let shown = shell.topViewController as? ChannelViewController, shown.channelId == target.channelId { return }
+            shell.presentedViewController?.dismiss(animated: false)
+            shell.setStack([home, ChannelViewController(session: session, channelId: target.channelId)], animated: true)
+        } else if !switchingForChannel {
+            switchingForChannel = true
+            Task { @MainActor [weak self] in
+                defer {
+                    self?.switchingForChannel = false
+                    self?.openNotificationChannel()
+                }
+                do {
+                    if !account.showsAgentConnections { await account.setShowsAgentConnections(true) }
+                    try await account.switchAccount(to: destination.id)
+                } catch {
+                    if self?.notificationChannel == target { self?.notificationChannel = nil }
+                }
+            }
+        }
+    }
+
     private func openNotificationSession() {
         guard let sessionId = notificationSessionID else { return }
         let account = context.account
         // A root being decided opens it once it is in.
         guard !language.isDeciding else { return }
-        guard let active = account.session, shell.stack.first is LegacyHomeViewController else {
+        guard let active = account.session, shell.legacyHome != nil else {
             // Signed out once restored: there is nothing to open it in.
             if accountRestored, account.session == nil { notificationSessionID = nil }
             return
@@ -141,7 +183,7 @@ public final class AppCoordinator {
             guard self.notificationSessionID == sessionId,
                   account.session === active,
                   !self.language.isDeciding,
-                  self.shell.stack.first is LegacyHomeViewController else {
+                  self.shell.legacyHome != nil else {
                 self.openNotificationSession()
                 return
             }
@@ -179,7 +221,7 @@ public final class AppCoordinator {
                 return
             }
             guard let session = self.context.account.session,
-                  let home = self.shell.stack.first as? LegacyHomeViewController else { return }
+                  let home = self.shell.legacyHome else { return }
             if let chat = self.shell.topViewController as? LegacyChatViewController, chat.sessionId == sessionId { return }
             self.shell.presentedViewController?.dismiss(animated: false)
             let chat = Screens.make(.session(id: sessionId), context: self.context, session: session)
@@ -470,6 +512,7 @@ public final class AppCoordinator {
         guard changed else {
             // A notification's chat waited for this.
             openNotificationSession()
+            openNotificationChannel()
             return
         }
         install(session: context.account.session, pending: context.account.pendingServerConfirmation, animated: false)
@@ -569,6 +612,7 @@ public final class AppCoordinator {
         openPendingCloudLink()
         openNotificationSession()
         openNotificationAgent()
+        openNotificationChannel()
         openInstanceTarget()
     }
 
